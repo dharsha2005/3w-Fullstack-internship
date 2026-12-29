@@ -409,68 +409,79 @@ function App() {
     window.addEventListener("expired", expire);
     return () => window.removeEventListener("expired", expire);
   }, []);
-  // Merge live changes and page results by ID so simultaneous events cannot duplicate cards.
-  function merge(items) {
-    setRows((old) => {
-      const map = new Map(old.map((x) => [x._id, x]));
-      for (const p of items) {
-        if (
-          (filter === "mine" && p.author !== user) ||
-          (filter === "liked" && !p.likes.includes(user))
-        )
-          map.delete(p._id);
-        else map.set(p._id, p);
-      }
-      const metric =
-        filter === "likes"
-          ? "likeCount"
-          : filter === "comments"
-            ? "commentCount"
-            : null;
-      return [...map.values()].sort(
-        (a, b) =>
-          (metric && b[metric] - a[metric]) || b._id.localeCompare(a._id),
-      );
-    });
-  }
-  async function load(cursor) {
+  // Refresh the whole visible prefix so a change in rank cannot skip a card.
+  const visible = useRef(8);
+  const retrySize = useRef(8);
+  const busy = useRef(false);
+  const dirty = useRef(false);
+
+  async function load(size = visible.current) {
+    if (busy.current) {
+      dirty.current = true;
+      return;
+    }
+    busy.current = true;
+    dirty.current = false;
     const ticket = ++version.current;
+    retrySize.current = size;
     setLoading(true);
-    setFailed(false);
     const params = new URLSearchParams({ sort: filter });
     if (filter === "mine") params.set("author", user);
     if (filter === "liked") params.set("liked", user);
-    if (cursor) params.set("before", cursor);
     try {
-      const data = await api("/posts?" + params);
-      if (ticket === version.current) {
-        merge(data.items);
-        setNext(data.next);
+      const items = new Map();
+      let next = null;
+      for (let page = 0; page < Math.ceil(size / 64); page++) {
+        params.set("limit", String(Math.min(64, size - page * 64)));
+        if (next) params.set("before", next);
+        const data = await api("/posts?" + params);
+        if (ticket !== version.current) return;
+        for (const post of data.items) items.set(post._id, post);
+        next = data.next;
+        if (!next) break;
       }
+      if (ticket !== version.current) return;
+      visible.current = size;
+      setRows([...items.values()]);
+      setNext(next);
+      setFailed(false);
     } catch {
       if (ticket === version.current) setFailed(true);
     } finally {
-      if (ticket === version.current) setLoading(false);
+      if (ticket === version.current) {
+        busy.current = false;
+        setLoading(false);
+        if (dirty.current) load();
+      }
     }
   }
+
   useEffect(() => {
+    visible.current = 8;
+    busy.current = false;
     setRows([]);
     setNext(null);
+    setFailed(false);
     load();
     const stream = new EventSource(base + "/events");
-    stream.onmessage = (e) => merge([JSON.parse(e.data)]);
-    let disconnected = false;
-    stream.onerror = () => {
-      disconnected = true;
-    };
-    stream.onopen = () => {
-      if (disconnected) {
-        disconnected = false;
+    let timerId;
+    function refresh() {
+      if (timerId) return;
+      timerId = setTimeout(() => {
+        timerId = null;
         load();
-      }
-    };
+      }, 250);
+    }
+    stream.onmessage = refresh;
+    stream.onopen = refresh;
+    // A different API instance may have received a write.
+    const poll = setInterval(() => {
+      if (!document.hidden) refresh();
+    }, 30000);
     return () => {
       stream.close();
+      clearTimeout(timerId);
+      clearInterval(poll);
       version.current++;
     };
   }, [filter, user]);
@@ -527,7 +538,7 @@ function App() {
           {...{ user, guard, notify }}
           onPost={(p) => {
             setFilter("latest");
-            merge([p]);
+            if (filter === "latest") load();
             notify("Post published");
           }}
         />
@@ -549,7 +560,7 @@ function App() {
             key={p._id}
             post={p}
             {...{ user, guard, notify }}
-            update={(p) => merge([p])}
+            update={() => load()}
           />
         ))}
         {loading ? (
@@ -557,7 +568,7 @@ function App() {
         ) : failed ? (
           <section className="card status">
             Couldn’t load posts.{" "}
-            <button className="link" onClick={() => load(next)}>
+            <button className="link" onClick={() => load(retrySize.current)}>
               Retry
             </button>
           </section>
@@ -573,7 +584,7 @@ function App() {
           </section>
         ) : (
           next && (
-            <button className="more" onClick={() => load(next)}>
+            <button className="more" onClick={() => load(visible.current + 8)}>
               Load more <ChevronDown />
             </button>
           )

@@ -94,6 +94,10 @@ test("Orbit API integration", async (t) => {
   const result = await request(path + "/comments", { text: "Hello" }, 201);
   assert.deepEqual(result.likes, ["Tester"]);
   assert.equal(result.comments[0].author, "Tester");
+  await request("/posts?limit=65", undefined, 400);
+  const expanded = await request("/posts?sort=likes&limit=16");
+  assert.equal(expanded.items.length, 11);
+  assert.equal(expanded.next, null);
   for (const sort of ["latest", "likes", "comments"]) {
     const first = await request("/posts?sort=" + sort);
     if (sort !== "latest") assert.equal(first.items[0]._id, post._id);

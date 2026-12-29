@@ -119,6 +119,8 @@ function publish(post, res) {
 const projection = { image: 0 };
 app.get("/posts", async (req, res) => {
   const { before, author, liked, sort } = req.query;
+  const limit = Number(req.query.limit ?? 8);
+  check(Number.isInteger(limit) && limit >= 1 && limit <= 64, "Invalid page size");
   const rank =
     sort === "likes"
       ? "likeCount"
@@ -141,13 +143,13 @@ app.get("/posts", async (req, res) => {
   const rows = await posts
     .find(filter, { projection })
     .sort(rank ? { [rank]: -1, _id: -1 } : { _id: -1 })
-    .limit(9)
+    .limit(limit + 1)
     .toArray();
   res.json({
-    items: rows.slice(0, 8),
+    items: rows.slice(0, limit),
     next:
-      rows.length > 8
-        ? String(rows[7]._id) + (rank ? ":" + rows[7][rank] : "")
+      rows.length > limit
+        ? String(rows[limit - 1]._id) + (rank ? ":" + rows[limit - 1][rank] : "")
         : null,
   });
 });
@@ -222,14 +224,19 @@ app.post("/posts/:id/comments", auth, async (req, res) => {
   const text = clean(req.body?.text);
   check(text && text.length <= 500, "Use 1–500 characters.");
   const comment = { author: req.name, text, createdAt: new Date() };
-  publish(
-    await posts.findOneAndUpdate(
-      { _id: id(req.params.id) },
-      { $push: { comments: comment }, $inc: { commentCount: 1 } },
-      { returnDocument: "after", projection },
-    ),
-    res.status(201),
+  // Reserve headroom for another comment under MongoDB's BSON limit.
+  const _id = id(req.params.id);
+  const post = await posts.findOneAndUpdate(
+    { _id, $expr: { $lt: [{ $bsonSize: "$$ROOT" }, 15 * 1024 * 1024] } },
+    { $push: { comments: comment }, $inc: { commentCount: 1 } },
+    { returnDocument: "after", projection },
   );
+  if (!post) {
+    const present = await posts.findOne({ _id }, { projection: { _id: 1 } });
+    check(present, "Post not found.", 404);
+    check(false, "This post has reached its comment capacity.", 409);
+  }
+  publish(post, res.status(201));
 });
 app.use((err, req, res, next) => {
   if (err.code === 11000)
