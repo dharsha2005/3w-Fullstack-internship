@@ -16,6 +16,7 @@ import {
   Newspaper,
   ChevronDown,
   PenLine,
+  Search,
 } from "lucide-react";
 import { api, base, session } from "./api";
 import "@fontsource-variable/inter";
@@ -370,6 +371,8 @@ const filters = {
   liked: "Liked",
 };
 function App() {
+  const [query, setQuery] = useState("");
+  const [connected, setConnected] = useState(false);
   const [user, setUser] = useState(session()?.username),
     [mode, setMode] = useState(""),
     [filter, setFilter] = useState("latest");
@@ -377,6 +380,14 @@ function App() {
     [next, setNext] = useState(null),
     [loading, setLoading] = useState(true),
     [failed, setFailed] = useState(false);
+  const term = query.trim().toLowerCase();
+  const matches = term
+    ? rows.filter((post) =>
+        [post.author, post.text].some((value) =>
+          value?.toLowerCase().includes(term),
+        ),
+      )
+    : rows;
   const [toast, message] = useState(""),
     [dark, setDark] = useState(localStorage.theme === "dark");
   const timer = useRef(),
@@ -395,6 +406,7 @@ function App() {
     else sessionStorage.removeItem("orbit");
     setUser(data?.username);
     setMode("");
+    setQuery("");
     setFilter("latest");
   }
   useEffect(() => {
@@ -457,6 +469,8 @@ function App() {
   }
 
   useEffect(() => {
+    setConnected(false);
+    setQuery("");
     visible.current = 8;
     busy.current = false;
     setRows([]);
@@ -473,7 +487,11 @@ function App() {
       }, 250);
     }
     stream.onmessage = refresh;
-    stream.onopen = refresh;
+    stream.onopen = () => {
+      setConnected(true);
+      refresh();
+    };
+    stream.onerror = () => setConnected(false);
     // A different API instance may have received a write.
     const poll = setInterval(() => {
       if (!document.hidden) refresh();
@@ -492,6 +510,7 @@ function App() {
           <button
             className="brand"
             onClick={() => {
+              setQuery("");
               setFilter("latest");
               window.scrollTo(0, 0);
             }}
@@ -528,21 +547,80 @@ function App() {
         </div>
       </header>
       <main>
-        <div className="title">
-          <h1>Social feed</h1>
-          <small>
-            <Globe2 size={16} /> Everyone
-          </small>
-        </div>
+        <section className="sky">
+          <div className="signal">
+            <span className={connected ? "connected" : ""} />
+            {connected
+              ? "Live feed"
+              : failed
+                ? "Offline"
+                : loading
+                  ? "Connecting…"
+                  : "Periodic updates"}
+          </div>
+          <h1>Community feed</h1>
+          <p>
+            {user
+              ? "Welcome back, " + user + "."
+              : "Catch up with the community or share a moment."}
+          </p>
+          <svg aria-hidden="true" viewBox="0 0 260 180">
+            <defs>
+              <linearGradient id="planet" x2=".45" y2="1">
+                <stop stopColor="#ffe6bc" />
+                <stop offset=".6" stopColor="#ea826c" />
+                <stop offset="1" stopColor="#a74c70" />
+              </linearGradient>
+            </defs>
+            <g transform="rotate(-24 143 90)" fill="none" stroke="#e4d4ff">
+              {[35, 56, 78].map((r) => (
+                <ellipse
+                  key={r}
+                  cx="143"
+                  cy="90"
+                  rx={r * 2.45}
+                  ry={r}
+                  opacity=".48"
+                />
+              ))}
+              <circle
+                cx="143"
+                cy="90"
+                r="50"
+                fill="url(#planet)"
+                stroke="none"
+              />
+              <path d="M57 90a86 35 0 0 0 172 0" strokeWidth="2" />
+              <circle cx="50" cy="49" r="5" fill="#e8d4ff" />
+              <circle cx="196" cy="122" r="3" fill="white" />
+            </g>
+          </svg>
+        </section>
         <Composer
           {...{ user, guard, notify }}
           onPost={(p) => {
+            setQuery("");
             setFilter("latest");
             if (filter === "latest") load();
             notify("Post published");
           }}
         />
-        <nav>
+        <div className="feed-search">
+          <Search size={18} />
+          <input
+            type="search"
+            placeholder="Search loaded posts or authors"
+            aria-label="Search loaded posts or authors"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          {term && (
+            <small role="status">
+              {matches.length} of {rows.length}
+            </small>
+          )}
+        </div>
+        <nav aria-label="Feed filters">
           {Object.entries(filters).map(([key, label]) => (
             <button
               key={key}
@@ -555,7 +633,15 @@ function App() {
             </button>
           ))}
         </nav>
-        {rows.map((p) => (
+        {term && !matches.length && !!rows.length && (
+          <section className="card status">
+            No matches in loaded posts.{" "}
+            <button className="link" onClick={() => setQuery("")}>
+              Clear search
+            </button>
+          </section>
+        )}
+        {matches.map((p) => (
           <Post
             key={p._id}
             post={p}
@@ -564,7 +650,9 @@ function App() {
           />
         ))}
         {loading ? (
-          <div className="status">Loading posts…</div>
+          <div role="status" className="card loading-posts">
+            Loading posts…
+          </div>
         ) : failed ? (
           <section className="card status">
             Couldn’t load posts.{" "}
@@ -593,6 +681,7 @@ function App() {
       <footer>
         <button
           onClick={() => {
+            setQuery("");
             setFilter("latest");
             window.scrollTo(0, 0);
           }}
